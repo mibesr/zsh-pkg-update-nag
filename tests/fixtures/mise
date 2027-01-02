@@ -1,0 +1,129 @@
+#!/bin/sh
+# Fixture: pretends to be `mise`. Honors ZPUN_FIXTURE_MISE (comma-ish tags):
+#   default | unset — outdated tools; no bootstrap drift; self quiet
+#   empty           — no outdated tools
+#   fail            — outdated exits non-zero with no rows
+#   self            — doctor reports outdated mise (emits mise-self)
+#   bootstrap       — status --missing reports drift
+#   prune           — prune --dry-run lists removable casks
+#   self,bootstrap  — combined (use as ZPUN_FIXTURE_MISE=self,bootstrap)
+#
+# Always accepts: outdated --help, version, doctor, bootstrap packages …
+
+mode="${ZPUN_FIXTURE_MISE:-default}"
+
+case "$1" in
+  outdated)
+    if [ "$2" = "--help" ]; then
+      cat <<'H'
+Usage: mise outdated [FLAGS]
+  --global
+  --no-header
+  --minimum-release-age <DURATION>
+H
+      exit 0
+    fi
+    case "$mode" in
+      *fail*)
+        echo "mise fixture: simulated failure" >&2
+        exit 1
+        ;;
+      *empty*)
+        exit 0
+        ;;
+      *)
+        # Require --global for the happy-path table (provider must pass it).
+        has_global=0
+        for a in "$@"; do
+          [ "$a" = "--global" ] && has_global=1
+        done
+        if [ "$has_global" -ne 1 ]; then
+          echo "mise fixture: expected --global" >&2
+          exit 1
+        fi
+        cat <<'OUT'
+name     requested  current  latest   source
+node     20         20.0.0   20.1.0   ~/.config/mise/config.toml
+python   3.12       3.12.0   3.12.1   ~/.config/mise/config.toml
+skill:x  latest     1.0.0    1.1.0    ~/.config/mise/config.toml
+OUT
+        exit 0
+        ;;
+    esac
+    ;;
+  version)
+    echo "2026.12.1 linux-x64 (2026-12-01)"
+    exit 0
+    ;;
+  doctor)
+    case "$mode" in
+      *self*)
+        cat <<'D'
+version: 2026.12.1
+self_update_available: yes
+mise is outdated: 2026.12.23 is available
+D
+        ;;
+      *)
+        cat <<'D'
+version: 2026.12.1
+self_update_available: yes
+D
+        ;;
+    esac
+    exit 0
+    ;;
+  self-update)
+    if [ "$2" = "--help" ]; then
+      echo "Usage: mise self-update [-y]"
+      exit 0
+    fi
+    echo "mise fixture: self-update $*"
+    exit 0
+    ;;
+  bootstrap)
+    if [ "$2" = "packages" ]; then
+      sub="$3"
+      case "$sub" in
+        status)
+          case "$mode" in
+            *bootstrap*)
+              cat <<'S'
+Manager  Package     Installed  State
+brew     jq                     missing
+S
+              # --missing → exit 1 on drift
+              for a in "$@"; do
+                [ "$a" = "--missing" ] && exit 1
+              done
+              exit 0
+              ;;
+            *)
+              exit 0
+              ;;
+          esac
+          ;;
+        apply|upgrade)
+          echo "mise fixture: bootstrap packages $sub $*"
+          exit 0
+          ;;
+        prune)
+          case "$mode" in
+            *prune*)
+              echo "Would remove brew-cask:old-app"
+              exit 0
+              ;;
+            *)
+              exit 0
+              ;;
+          esac
+          ;;
+      esac
+    fi
+    ;;
+  upgrade)
+    echo "mise fixture: upgrade $*"
+    exit 0
+    ;;
+esac
+exit 0

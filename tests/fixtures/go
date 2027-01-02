@@ -1,0 +1,54 @@
+#!/bin/sh
+# Fixture: pretends to be `go`. Honors ZPUN_FIXTURE_GO and GOBIN.
+#   default — one outdated binary (staticbuildinfo via version -m)
+#   empty   — no binaries / all up to date
+#   fail    — list -m fails
+
+mode="${ZPUN_FIXTURE_GO:-default}"
+gobin="${GOBIN:-$HOME/go/bin}"
+
+case "$1" in
+  env)
+    case "$2" in
+      GOBIN) echo "$gobin"; exit 0 ;;
+      GOPATH) echo "${GOPATH:-$HOME/go}"; exit 0 ;;
+    esac
+    ;;
+  version)
+    if [ "$2" = "-m" ]; then
+      bin="$3"
+      base=$(basename "$bin")
+      case "$mode" in
+        empty|fail) exit 1 ;;
+        *)
+          # Fake buildinfo for any executable under gobin
+          cat <<OUT
+$bin: go1.22.0
+	path	example.com/cmd/$base
+	mod	example.com/cmd/$base	v1.0.0	h1:abc
+OUT
+          exit 0
+          ;;
+      esac
+    fi
+    echo "go version go1.22.0 linux/amd64"
+    exit 0
+    ;;
+  list)
+    # go list -m -f '{{.Version}}' path@latest
+    case "$mode" in
+      fail) exit 1 ;;
+      empty) echo "v1.0.0"; exit 0 ;;
+      *)
+        # Always report a newer version so the provider emits a row
+        echo "v1.2.0"
+        exit 0
+        ;;
+    esac
+    ;;
+  install)
+    echo "go fixture: install $*"
+    exit 0
+    ;;
+esac
+exit 0

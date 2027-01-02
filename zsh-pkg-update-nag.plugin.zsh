@@ -303,7 +303,7 @@ _zpun_run_upgrade() {
   local manager=$1 pkg=$2 version=${3:-} current=${4:-}
   local -a cmd
 
-  if [[ -n $version && -n $current && $manager == (npm|pnpm|bun|uv) ]]; then
+  if [[ -n $version && -n $current && $manager == (npm|pnpm|bun|uv|go) ]]; then
     _zpun_still_installed "$manager" "$pkg" "$current" || return 0
   fi
 
@@ -347,6 +347,47 @@ _zpun_run_upgrade() {
       else
         cmd=(cargo install-update "$pkg")
       fi
+      ;;
+    mise)
+      case $pkg in
+        mise-self)
+          cmd=(mise self-update -y)
+          ;;
+        bootstrap:apply)
+          cmd=(mise bootstrap packages apply -y)
+          ;;
+        bootstrap:brew-cask:prune-cask)
+          cmd=(mise bootstrap packages prune --manager brew-cask --force -y)
+          ;;
+        bootstrap:*)
+          cmd=(mise bootstrap packages upgrade -y "${pkg#bootstrap:}")
+          ;;
+        *)
+          local mise_threshold
+          if (( ${+zsh_pkg_update_nag_min_age_mise} )); then
+            mise_threshold=${zsh_pkg_update_nag_min_age_mise:-0}
+          else
+            mise_threshold=${zsh_pkg_update_nag_min_age:-0}
+          fi
+          if (( mise_threshold > 0 )); then
+            cmd=(mise upgrade --global "$pkg" --minimum-release-age "${mise_threshold}d")
+          else
+            cmd=(mise upgrade --global "$pkg")
+          fi
+          ;;
+      esac
+      ;;
+    go)
+      local import_path
+      # Provider helpers are available when this runs from the interactive path
+      # (providers already sourced by collect). Re-source if called standalone.
+      (( $+functions[_zpun_go_import_path] )) || source "$_ZPUN_DIR/lib/providers/go.zsh"
+      import_path=$(_zpun_go_import_path "$pkg") || {
+        _zpun_ui_error "go: cannot resolve import path for $pkg"; return 1
+      }
+      # Pin to the scan's latest so the user gets what they approved; still_installed
+      # above skips if the binary moved since the scan.
+      cmd=(go install "${import_path}@${version:-latest}")
       ;;
     *)    _zpun_ui_error "unknown manager: $manager"; return 2 ;;
   esac

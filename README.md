@@ -28,11 +28,11 @@ Ctrl-C stops the whole run, at a prompt or during an upgrade: packages that have
 
 Ctrl-Z during an upgrade pauses the run. `fg` finishes that upgrade and carries on with the rest.
 
-Your answer can come long after the scan. So right before installing an npm, pnpm, bun or uv package, the plugin checks which version is installed now, and skips the package if that changed (`foo is now 1.2.0, skipped`). It also skips a package you've removed since, or one whose installed version it can't read. This reads each manager's local list, with no network calls: about 0.2 to 0.4 s per npm package, and under 0.1 s for the others. Homebrew, RubyGems and cargo don't need it, because accepting an old offer there can't replace a newer version with an older one.
+Your answer can come long after the scan. So right before installing an npm, pnpm, bun, uv or go package, the plugin checks which version is installed now, and skips the package if that changed (`foo is now 1.2.0, skipped`). It also skips a package you've removed since, or one whose installed version it can't read. This reads each manager's local list, with no network calls: about 0.2 to 0.4 s per npm package, and under 0.1 s for the others. Homebrew, RubyGems, cargo and mise tools don't need it, because accepting an old offer there can't replace a newer version with an older one.
 
 Scans run in the background and often finish after your first prompt. When that happens you get the same list as a notice instead, and `zsh-pkg-update-nag --now` brings up the prompt. If you run `--now` while that scan is still going, it waits for the results and then prompts; Ctrl-C stops the wait, not the scan.
 
-Supports **Homebrew** (formulae and casks), **npm (global)**, **pnpm (global)**, **bun (global)**, **uv tools**, **RubyGems**, and **cargo** (via [`cargo-update`](https://crates.io/crates/cargo-update)). Each manager is independently configurable as `all`, `off`, or an explicit allowlist.
+Supports **Homebrew** (formulae and casks), **npm (global)**, **pnpm (global)**, **bun (global)**, **uv tools**, **RubyGems**, and **cargo** (via [`cargo-update`](https://crates.io/crates/cargo-update)), **mise**, and **go** (binaries under `$GOBIN` via `go version -m` + `go install`). Each manager is independently configurable as `all`, `off`, or an explicit allowlist.
 
 ### Why?
 
@@ -136,9 +136,16 @@ zsh_pkg_update_nag_bun=all
 zsh_pkg_update_nag_uv=all
 zsh_pkg_update_nag_gem=off
 zsh_pkg_update_nag_cargo=all
+zsh_pkg_update_nag_mise=all
+zsh_pkg_update_nag_go=all
 
 # Example: watch only two npm globals.
 # zsh_pkg_update_nag_npm=(typescript prettier)
+
+# mise extras (synthetic rows under the mise manager; on|off). See "mise" below.
+zsh_pkg_update_nag_mise_self=on          # offer mise self-update when doctor reports it
+zsh_pkg_update_nag_mise_bootstrap=on     # offer bootstrap packages apply when status drifts
+zsh_pkg_update_nag_mise_prune=off        # offer bootstrap prune for brew-cask (destructive; off by default)
 
 # Let Homebrew run its own confirmation prompt during an upgrade. Default: on.
 # Set to "off" to pass `--yes`. See "Homebrew's confirmation prompt" below.
@@ -147,6 +154,7 @@ zsh_pkg_update_nag_brew_ask=on
 # Minimum release age in days (0 = off, the default). See the section below.
 zsh_pkg_update_nag_min_age=0
 # zsh_pkg_update_nag_min_age_npm=14   # per-manager override; wins over the global
+# zsh_pkg_update_nag_min_age_mise=7  # forwarded to mise --minimum-release-age
 ```
 
 ### Environment variables
@@ -195,7 +203,7 @@ Homebrew defaults to ask-mode: `brew upgrade` prints the plan, and prompts for
 confirmation whenever that plan includes dependencies, dependents, or packages
 beyond the ones you named. Upgrades run one command per package, so left alone
 that means answering `Y` at the nag prompt and then answering Homebrew again for
-every package that pulls something else in. The other six managers are
+every package that pulls something else in. The other managers are
 non-interactive, so brew is the only one that does this.
 
 If that's more confirmation than you want, opt out:
@@ -237,6 +245,53 @@ your installed range instead (bun's `Update` column). Upgrading runs two command
 The first installs exactly the version you accepted. The second saves it as a range,
 because bun stops listing a package that is pinned to an exact prerelease. This needs a
 recent bun: 1.4.4 lists newer prereleases while `latest` is older, and 1.3.14 does not.
+
+## mise
+
+The mise provider watches **global tools only** (`mise outdated --global` →
+`mise upgrade --global <tool>`), matching the other managers' machine-wide
+scope. Project-local tools in a directory `mise.toml` are left alone.
+
+Optional synthetic rows stay under the **mise** manager (no separate manager
+id), so one allowlist and one label cover tools and these actions:
+
+| Synthetic name | When it appears | Upgrade command |
+|---|---|---|
+| `mise-self` | `mise doctor` reports mise itself is outdated (and self-update is not disabled by packaging) | `mise self-update -y` |
+| `bootstrap-apply` | `mise bootstrap packages status --missing` reports drift | `mise bootstrap packages apply -y`, then `upgrade -y` |
+| `bootstrap-prune-cask` | prune dry-run lists removable brew-cask packages | `mise bootstrap packages prune --manager brew-cask -y` |
+
+Toggle them with `zsh_pkg_update_nag_mise_self`, `_mise_bootstrap`, and
+`_mise_prune` (`on`/`off`). Prune defaults to **off** because it removes
+packages. Tool allowlists filter real tool names only; synthetic rows are
+not filtered by that list.
+
+There is no single mise command that covers tools, bootstrap, and self-update
+together. The plugin keeps them as separate offers so you can accept or skip
+each one.
+
+When `zsh_pkg_update_nag_min_age[_mise]` is set, the threshold is forwarded to
+mise's native `--minimum-release-age` on both the scan and the upgrade (same
+idea as cargo `--cooldown`). Prefer `minimum_release_age` in mise config for
+install-time protection as well.
+
+## Go binaries
+
+The go provider scans executables under `$GOBIN` (or `$(go env GOBIN)`, or
+`$GOPATH/bin`). For each binary it reads build info with `go version -m`,
+resolves the latest module version with `go list -m …@latest`, and upgrades
+with `go install <import_path>@<version>`.
+
+No third-party tool is required (in particular not
+[gup](https://github.com/nao1215/gup)). That keeps the provider dependency-free
+for upstream use; if you already use gup for parallel updates, you can keep
+running it outside this plugin.
+
+Plugin `min_age` is a no-op for go: there is no publish-date lookup. Pin
+versions or use external policy if you need quarantine.
+
+Right before install, go uses the same still-installed check as npm/pnpm/bun/uv
+so an offer accepted late cannot downgrade a binary that moved since the scan.
 
 ## Background mode
 
@@ -300,6 +355,8 @@ If your package manager has minimum-release-age built in, use **that** for those
 | uv | [`--exclude-newer DATE`](https://docs.astral.sh/uv/reference/cli/#uv-pip-install--exclude-newer) (per-invocation) | This plugin's setting is easier for ongoing use |
 | gem | None | Use this plugin's setting |
 | cargo | [`--cooldown <duration>`](https://github.com/nabijaczleweli/cargo-update/blob/master/man/cargo-install-update.md) on `cargo install-update` (cargo-update ≥ 20.0.0) | This plugin forwards the configured threshold to `--cooldown` automatically. Nothing extra to set up. |
+| mise | [`minimum_release_age`](https://mise.jdx.dev/security.html#minimum-release-age) in `mise.toml` / global config (and `--minimum-release-age` on CLI) | Prefer mise's config for install-time protection. When `zsh_pkg_update_nag_min_age[_mise]` is set, this plugin also forwards it to `mise outdated` / `mise upgrade --minimum-release-age Nd` (same idea as cargo `--cooldown`). |
+| go | None | No publish-date lookup; plugin min-age is a no-op for go. Prefer pinning versions or external policy. |
 
 When npm/pnpm/bun/uv/gem lack a native minimum-age setting (or you can't change their config), this plugin resolves to the newest allowed version rather than hiding the package entirely.
 
@@ -316,6 +373,8 @@ Each outdated package needs one lookup the first time it's seen, and the result 
 | uv | `https://pypi.org/pypi/<pkg>/json` via `curl` + `jq` | ~100–300 ms per package |
 | gem | `https://rubygems.org/api/v1/versions/<pkg>.json` via `curl` + `jq` | ~100–300 ms per package |
 | cargo | `cargo install-update --list --cooldown <Nd>` (no per-package call from this plugin) | Whatever cargo-update spends refreshing the registry index (roughly one sparse-index fetch per installed cargo binary), bounded by the provider timeout |
+| mise | `mise outdated --global` (optional `--minimum-release-age`); doctor / bootstrap status for synthetic rows | Dominated by mise's own index refresh; usually well under the provider timeout |
+| go | Local `go version -m` per binary + `go list -m …@latest` per outdated import path | One module lookup per outdated binary (network); no min-age date fetch |
 
 Real-world: cold cache, 35 outdated brew packages with `gh` authenticated → about 7 s total. Steady state with cache populated: ~3–4 s regardless of N. Background mode keeps that latency entirely off the startup path. Each provider call is wrapped by `ZSH_PKG_UPDATE_NAG_PROVIDER_TIMEOUT` (default 10 s) so a hung HTTP request can never extend the scan past that cap. If a single manager is too slow even in the background, set its per-manager override to `0` to disable the lookup for it.
 
@@ -406,6 +465,8 @@ rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/zsh-pkg-update-nag"
   - `jq`: improves Homebrew version-delta display (without it, brew versions show as `?`); also required for any `min_age > 0` lookup.
   - `curl`: required for `min_age > 0` on brew/uv/gem. Ships at `/usr/bin/curl` on macOS and most Linux distros.
   - [`cargo-update`](https://crates.io/crates/cargo-update): required for the cargo provider. Install once with `cargo install cargo-update`; without it the provider is a silent no-op. Version 20.0.0+ adds native min-age filtering via `--cooldown`, which this plugin forwards automatically when `zsh_pkg_update_nag_min_age[_cargo]` is set.
+  - [`mise`](https://mise.jdx.dev/): required for the mise provider (global tools, optional self-update / bootstrap rows). Without `mise` on `PATH` the provider is a silent no-op.
+  - `go`: required for the go provider (binaries under `$GOBIN`). Without `go` on `PATH` the provider is a silent no-op.
   - [`gh`](https://cli.github.com/): enables the GraphQL fast path for brew min-age (one API call covering every package). Strongly recommended if you set `min_age > 0` for brew. Alternatively, set `$GITHUB_TOKEN` and the same path runs via `curl`.
   - `timeout` / `gtimeout`: wraps each provider call with a 10-second timeout. On macOS, `gtimeout` ships in `coreutils` (`brew install coreutils`).
 

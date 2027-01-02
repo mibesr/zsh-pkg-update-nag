@@ -437,9 +437,10 @@ EOF
 
 @test "a manager whose listing fails reports a failed scan, not an empty one" {
   export ZPUN_FIXTURE_BREW=fail ZPUN_FIXTURE_NPM=fail ZPUN_FIXTURE_PNPM=fail \
-    ZPUN_FIXTURE_BUN=fail ZPUN_FIXTURE_UV=fail ZPUN_FIXTURE_GEM=fail ZPUN_FIXTURE_CARGO=fail
+    ZPUN_FIXTURE_BUN=fail ZPUN_FIXTURE_UV=fail ZPUN_FIXTURE_GEM=fail ZPUN_FIXTURE_CARGO=fail \
+    ZPUN_FIXTURE_MISE=fail
   local m
-  for m in brew npm pnpm bun uv gem cargo; do
+  for m in brew npm pnpm bun uv gem cargo mise; do
     run run_plugin_zsh "_zpun_provider_$m"
     [ "$status" -eq 1 ] || { echo "$m -> status $status"; return 1; }
     [ -z "$output" ] || { echo "$m -> $output"; return 1; }
@@ -448,9 +449,10 @@ EOF
 
 @test "a manager with nothing outdated reports a good scan" {
   export ZPUN_FIXTURE_BREW=empty ZPUN_FIXTURE_NPM=empty ZPUN_FIXTURE_PNPM=empty \
-    ZPUN_FIXTURE_BUN=empty ZPUN_FIXTURE_UV=empty ZPUN_FIXTURE_GEM=empty ZPUN_FIXTURE_CARGO=empty
+    ZPUN_FIXTURE_BUN=empty ZPUN_FIXTURE_UV=empty ZPUN_FIXTURE_GEM=empty ZPUN_FIXTURE_CARGO=empty \
+    ZPUN_FIXTURE_MISE=empty
   local m
-  for m in brew npm pnpm bun uv gem cargo; do
+  for m in brew npm pnpm bun uv gem cargo mise; do
     run run_plugin_zsh "_zpun_provider_$m"
     [ "$status" -eq 0 ] || { echo "$m -> status $status"; return 1; }
     [ -z "$output" ] || { echo "$m -> $output"; return 1; }
@@ -524,4 +526,86 @@ EOF_BREW
   [ "$output" = OFF ]
   run _allowlisted "(all gh)"
   [ "$output" = gh ]
+}
+
+# --- mise / go (fork additions) ---
+
+@test "mise provider emits global tool rows and skips skill:" {
+  run run_plugin_zsh "zsh_pkg_update_nag_mise_self=off; zsh_pkg_update_nag_mise_bootstrap=off; _zpun_provider_mise"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"node	20.0.0	20.1.0"* ]] || return 1
+  [[ "$output" == *"python	3.12.0	3.12.1"* ]] || return 1
+  [[ "$output" != *"skill:"* ]] || return 1
+}
+
+@test "mise provider is silent when nothing is outdated" {
+  ZPUN_FIXTURE_MISE=empty run run_plugin_zsh "zsh_pkg_update_nag_mise_self=off; zsh_pkg_update_nag_mise_bootstrap=off; _zpun_provider_mise"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "mise provider reports a failed scan when outdated fails" {
+  ZPUN_FIXTURE_MISE=fail run run_plugin_zsh "zsh_pkg_update_nag_mise_self=off; zsh_pkg_update_nag_mise_bootstrap=off; _zpun_provider_mise"
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+}
+
+@test "mise provider emits mise-self when doctor reports outdated" {
+  ZPUN_FIXTURE_MISE=self run run_plugin_zsh "zsh_pkg_update_nag_mise_bootstrap=off; _zpun_provider_mise"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"mise-self	"* ]] || return 1
+}
+
+@test "mise provider emits bootstrap-apply on status drift" {
+  ZPUN_FIXTURE_MISE=bootstrap run run_plugin_zsh "zsh_pkg_update_nag_mise_self=off; _zpun_provider_mise"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"bootstrap-apply	"* ]] || return 1
+}
+
+@test "mise provider emits prune row only when mise_prune=on" {
+  ZPUN_FIXTURE_MISE=prune run run_plugin_zsh "zsh_pkg_update_nag_mise_self=off; zsh_pkg_update_nag_mise_bootstrap=off; zsh_pkg_update_nag_mise_prune=on; _zpun_provider_mise"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"bootstrap-prune-cask	"* ]] || return 1
+}
+
+@test "mise provider omits prune row when mise_prune=off" {
+  ZPUN_FIXTURE_MISE=prune run run_plugin_zsh "zsh_pkg_update_nag_mise_self=off; zsh_pkg_update_nag_mise_bootstrap=off; zsh_pkg_update_nag_mise_prune=off; _zpun_provider_mise"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"bootstrap-prune-cask"* ]] || return 1
+}
+
+@test "mise provider applies tool allowlist without dropping synthetic rows" {
+  ZPUN_FIXTURE_MISE=self,bootstrap run run_plugin_zsh "zsh_pkg_update_nag_mise=(node); _zpun_provider_mise"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"node	"* ]] || return 1
+  [[ "$output" != *"python	"* ]] || return 1
+  [[ "$output" == *"mise-self	"* ]] || return 1
+  [[ "$output" == *"bootstrap-apply	"* ]] || return 1
+}
+
+@test "go provider emits tsv for outdated GOBIN binaries" {
+  mkdir -p "$TMP_DIR/gobin"
+  printf '#!/bin/sh\nexit 0\n' > "$TMP_DIR/gobin/staticcheck"
+  chmod +x "$TMP_DIR/gobin/staticcheck"
+  GOBIN="$TMP_DIR/gobin" run run_plugin_zsh "_zpun_provider_go"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"staticcheck	v1.0.0	v1.2.0"* ]] || return 1
+}
+
+@test "go provider is silent when GOBIN has no outdated binaries" {
+  mkdir -p "$TMP_DIR/gobin"
+  GOBIN="$TMP_DIR/gobin" ZPUN_FIXTURE_GO=empty run run_plugin_zsh "_zpun_provider_go"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "go provider applies the allowlist" {
+  mkdir -p "$TMP_DIR/gobin"
+  printf '#!/bin/sh\nexit 0\n' > "$TMP_DIR/gobin/staticcheck"
+  printf '#!/bin/sh\nexit 0\n' > "$TMP_DIR/gobin/other"
+  chmod +x "$TMP_DIR/gobin/staticcheck" "$TMP_DIR/gobin/other"
+  GOBIN="$TMP_DIR/gobin" run run_plugin_zsh "zsh_pkg_update_nag_go=(staticcheck); _zpun_provider_go"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"staticcheck	"* ]] || return 1
+  [[ "$output" != *"other	"* ]] || return 1
 }
